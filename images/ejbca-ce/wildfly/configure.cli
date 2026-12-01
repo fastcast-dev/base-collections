@@ -1,0 +1,129 @@
+# Build-time WildFly configuration for EJBCA, applied offline to the stock Wolfi standalone.xml.
+# Runtime values come from env expressions, using the env var names of the upstream
+# keyfactor/ejbca-ce image. Listeners for client traffic (8080/8443/8009/8081/8082) are added by
+# start.sh once the application is deployed, as upstream does.
+embed-server --server-config=standalone.xml --std-out=discard
+
+batch
+
+# ---- system properties EJBCA relies on -------------------------------------------------------
+/system-property=org.apache.catalina.connector.URI_ENCODING:add(value=UTF-8)
+/system-property=org.apache.catalina.connector.USE_BODY_ENCODING_FOR_QUERY_STRING:add(value=true)
+/system-property=org.apache.tomcat.util.buf.UDecoder.ALLOW_ENCODED_SLASH:add(value=true)
+/system-property=org.apache.tomcat.util.http.Parameters.MAX_COUNT:add(value=2048)
+/system-property=org.apache.catalina.connector.CoyoteAdapter.ALLOW_BACKSLASH:add(value=true)
+
+# ---- datasource java:/AppDS (driver picked by start.sh from DATABASE_JDBC_URL) ---------------
+/subsystem=ee/service=default-bindings:undefine-attribute(name=datasource)
+/subsystem=datasources/data-source=ExampleDS:remove
+/subsystem=ee:write-attribute(name=spec-descriptor-property-replacement, value=true)
+/subsystem=datasources/jdbc-driver=mariadb:add(driver-name=mariadb, driver-module-name=org.mariadb.jdbc, driver-class-name=org.mariadb.jdbc.Driver)
+/subsystem=datasources/jdbc-driver=postgresql:add(driver-name=postgresql, driver-module-name=org.postgresql, driver-class-name=org.postgresql.Driver)
+/subsystem=datasources/data-source=appds:add( \
+    jndi-name=java:/AppDS, use-java-context=true, jta=true, use-ccm=true, \
+    driver-name="${env.DATABASE_JDBC_DRIVER_NAME:h2}", \
+    connection-url="${env.DATABASE_JDBC_URL:jdbc:h2:mem:ejbcadb;DB_CLOSE_DELAY=-1;NON_KEYWORDS=VALUE}", \
+    user-name="${env.DATABASE_USER:sa}", password="${env.DATABASE_PASSWORD:sa}", \
+    transaction-isolation="${env.DATABASE_JDBC_ISOLATION:TRANSACTION_READ_COMMITTED}", \
+    min-pool-size=0, max-pool-size="${env.DATABASE_MAX_POOL_SIZE:150}", \
+    check-valid-connection-sql="${env.DATABASE_CONNECTION_CHECK:SELECT 1;}", validate-on-match=true, background-validation=false, \
+    exception-sorter-class-name="${env.DATABASE_EXCEPTION_SORTER:org.jboss.jca.adapters.jdbc.extensions.novendor.NullExceptionSorter}", \
+    prepared-statements-cache-size="${env.DATABASE_PREPARED_STATEMENT_CACHE_SIZE:50}", \
+    share-prepared-statements="${env.DATABASE_SHARE_PREPARED_STATEMENTS:true}", \
+    enabled=true)
+
+# ---- mail session java:/EjbcaMail ------------------------------------------------------------
+/socket-binding-group=standard-sockets/remote-destination-outbound-socket-binding=ejbca-mail-smtp:add(host="${env.SMTP_DESTINATION:localhost}", port="${env.SMTP_DESTINATION_PORT:25}")
+/subsystem=mail/mail-session=ejbca:add(jndi-name=java:/EjbcaMail, from="${env.SMTP_FROM:no-reply@localhost}")
+/subsystem=mail/mail-session=ejbca/server=smtp:add(outbound-socket-binding-ref=ejbca-mail-smtp, tls="${env.SMTP_TLS_ENABLED:true}", ssl="${env.SMTP_SSL_ENABLED:true}", username="${env.SMTP_USERNAME:ejbca-mail}", password="${env.SMTP_PASSWORD:ejbca}")
+
+# ---- EJB, transactions, deployment ----------------------------------------------------------
+/subsystem=ejb3/thread-pool=default:write-attribute(name=max-threads, value="${env.EJB_THREAD_POOL_COUNT:100}")
+/subsystem=ejb3:write-attribute(name=default-missing-method-permissions-deny-access, value=true)
+/subsystem=ejb3:write-attribute(name=log-system-exceptions, value=true)
+/subsystem=transactions:write-attribute(name=node-identifier, value="${env.TRANSACTION_NODE_ID:localhost}")
+/subsystem=deployment-scanner/scanner=default:write-attribute(name=scan-interval, value=0)
+/subsystem=deployment-scanner/scanner=default:write-attribute(name=auto-deploy-exploded, value=true)
+/subsystem=deployment-scanner/scanner=default:write-attribute(name=deployment-timeout, value="${env.APPSERVER_DEPLOYMENT_TIMEOUT:300}")
+
+# ---- listeners: remove the stock public ones; start.sh adds what the env asks for ------------
+/subsystem=undertow/server=default-server/https-listener=https:remove
+/subsystem=undertow/server=default-server/http-listener=default:remove
+/subsystem=undertow/server=default-server/host=default-host/location=\/:remove
+/subsystem=undertow/configuration=handler/file=welcome-content:remove
+/subsystem=elytron/server-ssl-context=applicationSSC:remove
+/subsystem=elytron/key-manager=applicationKM:remove
+/subsystem=elytron/key-store=applicationKS:remove
+/socket-binding-group=standard-sockets/socket-binding=http:remove
+/socket-binding-group=standard-sockets/socket-binding=https:remove
+/socket-binding-group=standard-sockets/socket-binding=ajp:remove
+
+# Local-only EJB remoting for the EJBCA CLI on 127.0.0.1:4447, as upstream.
+/socket-binding-group=standard-sockets/socket-binding=remoting:add(interface=management, port=4447)
+/subsystem=undertow/server=default-server/http-listener=remoting:add(socket-binding=remoting, enable-http2=true)
+/subsystem=remoting/http-connector=http-remoting-connector:write-attribute(name=connector-ref, value=remoting)
+
+# Health and metrics on ${OBSERVABLE_BIND}:8090, proxied from the management interface, as upstream.
+/interface=observation:add(inet-address="${env.OBSERVABLE_BIND:127.0.0.1}")
+/socket-binding-group=standard-sockets/socket-binding=observation:add(interface=observation, port=8090)
+/socket-binding-group=standard-sockets/remote-destination-outbound-socket-binding=management-http-localhost:add(host=127.0.0.1, port=9990)
+/subsystem=undertow/server=default-server/http-listener=observation:add(socket-binding=observation, enable-http2=true)
+/subsystem=undertow/configuration=handler/reverse-proxy=expose-health:add()
+/subsystem=undertow/configuration=handler/reverse-proxy=expose-health/host=mgmt:add(outbound-socket-binding=management-http-localhost, scheme=http, instance-id=route-health, path=/health)
+/subsystem=undertow/configuration=handler/reverse-proxy=expose-metrics:add()
+/subsystem=undertow/configuration=handler/reverse-proxy=expose-metrics/host=mgmt:add(outbound-socket-binding=management-http-localhost, scheme=http, instance-id=route-metrics, path=/metrics)
+/subsystem=undertow/server=default-server/host=default-host/location=\/health:add(handler=expose-health)
+/subsystem=undertow/server=default-server/host=default-host/location=\/metrics:add(handler=expose-metrics)
+/subsystem=undertow/configuration=filter/expression-filter=block-by-not-found:add(expression="response-code(404)")
+/subsystem=undertow/configuration=filter/expression-filter=block-by-not-allowed:add(expression="response-code(403)")
+/subsystem=undertow/configuration=filter/rewrite=redirect-to-app:add(redirect=true, target=/ejbca/adminweb/)
+/subsystem=undertow/server=default-server/host=default-host/filter-ref=block-by-not-found:add(priority=1, predicate="path-prefix('/health','/metrics') and not equals({%{LOCAL_PORT}, 8090})")
+/subsystem=undertow/server=default-server/host=default-host/filter-ref=block-by-not-allowed:add(priority=2, predicate="not path-prefix('/health','/metrics') and equals({%{LOCAL_PORT}, 8090})")
+/subsystem=undertow/server=default-server/host=default-host/filter-ref=redirect-to-app:add(priority=3, predicate="method(GET) and not path-prefix('/.well-known/','/ejbca/') and not equals({%{LOCAL_PORT}, 4447}) and not equals({%{LOCAL_PORT}, 8090})")
+/subsystem=undertow/application-security-domain=other:write-attribute(name=integrated-jaspi, value=false)
+
+# ---- logging (same categories and env vars as upstream) ---------------------------------------
+/subsystem=logging/console-handler=CONSOLE:write-attribute(name=level, value=TRACE)
+/subsystem=logging/root-logger=ROOT:write-attribute(name=level, value="${env.LOG_LEVEL_SERVER:INFO}")
+/subsystem=logging/logger=org.ejbca:add(level="${env.LOG_LEVEL_APP:INFO}")
+/subsystem=logging/logger=org.cesecore:add(level="${env.LOG_LEVEL_APP:INFO}")
+/subsystem=logging/logger=com.keyfactor:add(level="${env.LOG_LEVEL_APP:INFO}")
+/subsystem=logging/logger=org.ejbca.core.protocol.ws.logger.TransactionLogger:add(level="${env.LOG_LEVEL_APP_WS_TRANSACTIONS:DEBUG}")
+/subsystem=logging/logger=org.cesecore.certificates.ocsp.logging.TransactionLogger:add(level=DEBUG)
+/subsystem=logging/logger=org.cesecore.certificates.ocsp.logging.AuditLogger:add(level=DEBUG)
+/subsystem=logging/logger=org.cesecore.config.ConfigurationHolder:add(level=WARN)
+/subsystem=logging/logger=org.ejbca.config.EjbcaConfigurationHolder:add(level=WARN)
+/subsystem=logging/logger=org.hibernate.dialect.H2Dialect:add(level=ERROR)
+/subsystem=logging/logger=com.arjuna:write-attribute(name=level, value=WARN)
+/subsystem=logging/logger=sun.rmi:write-attribute(name=level, value=WARN)
+/subsystem=logging/logger=org.jboss.as.clustering:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.config:write-attribute(name=level, value="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.connector:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.ejb3:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.jaxrs:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.jsf:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.mail.extension:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.naming:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.repository:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.server.deployment:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.as.webservices:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.modules:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.msc:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.remoting:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.threads:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.weld.deployer:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.weld.Version:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.ws.common.management:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.jboss.ws.cxf:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.wildfly.extension.io:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.wildfly.security:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.wildfly.extension.undertow:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.apache.cxf:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.hibernate:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.xnio:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.bouncycastle.tls:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/logger=org.bouncycastle.jsse:add(level="${env.LOG_LEVEL_SERVER_SUBSYSTEMS:WARN}")
+/subsystem=logging/periodic-rotating-file-handler=FILE:write-attribute(name=enabled, value=false)
+
+run-batch
+stop-embedded-server

@@ -1,0 +1,18 @@
+// Reproducible archives: fixed entry order and no file timestamps in the EAR, WAR and JAR files.
+allprojects {
+    tasks.withType(AbstractArchiveTask).configureEach {
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
+}
+
+// Ship every orm-ejbca-<db>.xml so one EAR serves H2, MariaDB and PostgreSQL (as upstream's image does).
+gradle.projectsEvaluated {
+    def entity = gradle.rootProject.findProject(':modules:ejbca-entity')
+    entity?.tasks?.named('jar')?.configure {
+        from(entity.file('resources')) {
+            include 'orm-ejbca-*.xml'
+            into 'META-INF'
+        }
+    }
+}

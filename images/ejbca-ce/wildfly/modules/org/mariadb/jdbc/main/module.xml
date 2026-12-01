@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- MariaDB Connector/J. jdbc-driver.jar is a symlink to /opt/keyfactor/dbopt/mariadb/jdbc-driver.jar. -->
+<module xmlns="urn:jboss:module:1.9" name="org.mariadb.jdbc">
+    <resources>
+        <resource-root path="jdbc-driver.jar"/>
+    </resources>
+    <dependencies>
+        <module name="java.se"/>
+        <module name="jakarta.transaction.api"/>
+        <module name="org.slf4j" optional="true"/>
+    </dependencies>
+</module>
