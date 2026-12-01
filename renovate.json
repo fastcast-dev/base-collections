@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["custom.regex", "github-actions"],
+  "customManagers": [
+    {
+      "description": "Versions in images/*/versions.env marked with a '# renovate:' comment on the line above",
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)versions\\.env$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?\\n[A-Z0-9_]+=(?<currentValue>\\S+)"
+      ],
+      "extractVersionTemplate": "{{#if extractVersion}}{{{extractVersion}}}{{else}}^v?(?<version>.+)${{/if}}"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "broker-init builds on broker-kubernetes; upgrade them together",
+      "matchDepNames": ["arkmq-org/activemq-artemis-broker-kubernetes-image", "arkmq-org/activemq-artemis-broker-init-image"],
+      "groupName": "activemq-artemis broker"
+    }
+  ]
+}

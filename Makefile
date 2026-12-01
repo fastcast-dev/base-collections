@@ -14,7 +14,7 @@ SHELL         := bash
 # Build order matters: broker-init builds on broker-kubernetes, and ejbca-ce's test uses the issuer.
 IMAGES := ejbca-cert-manager-issuer activemq-artemis-operator postgis-cloudnative-pg \
           activemq-artemis-broker-kubernetes activemq-artemis-broker-init ejbca-ce
-PER_IMAGE := pin check-pins verify-bases build multiarch repro test scan sbom all
+PER_IMAGE := pin check-pins check-versions bump verify-bases build multiarch repro test scan sbom all
 
 TOOLS     := scripts/tools.sh
 DIST      := dist
@@ -38,6 +38,8 @@ help:
 	@echo 'Usage: make <target> [IMAGE=<name>]     (no IMAGE = every image, in build order)'
 	@echo
 	@echo '  pin           resolve base image digests for your Chainguard org (once per org)'
+	@echo '  bump          after changing UPSTREAM_VERSION: set UPSTREAM_COMMIT and SOURCE_DATE_EPOCH to match'
+	@echo '  check-versions  fail if UPSTREAM_COMMIT is not the commit of the UPSTREAM_VERSION tag'
 	@echo '  build         verify base signatures, build, load into docker, write dist/<name>.oci.tar'
 	@echo '  test          image checks plus a cluster test (SKIP_CLUSTER=1 for image checks only)'
 	@echo '  scan          vulnerability counts and sizes, ours vs upstream'
@@ -114,6 +116,13 @@ check-pins:
 # Re-resolve base digests for CG_ORG (digests differ between orgs). Rewrites versions.env and the Dockerfile.
 pin: require-org
 	@scripts/update-pins.sh $(IMAGE)
+
+# UPSTREAM_COMMIT and SOURCE_DATE_EPOCH must match the git tag for UPSTREAM_VERSION (UPSTREAM_TAG).
+check-versions:
+	@$(TOOLS) scripts/upstream.sh check $(IMAGE)
+
+bump:
+	@$(TOOLS) scripts/upstream.sh bump $(IMAGE)
 
 verify-bases: require-org check-pins
 	@scripts/verify-bases.sh $(IMAGE)

@@ -45,6 +45,8 @@ Each image's versions, pins and checksums live in `images/<name>/versions.env`. 
 | Key | Purpose |
 |---|---|
 | `UPSTREAM_REPO`, `UPSTREAM_COMMIT`, `UPSTREAM_VERSION`, `UPSTREAM_LICENSE` | Source, fetched by commit SHA. The version becomes the image tag and the OCI labels |
+| `UPSTREAM_TAG` | The git tag for `UPSTREAM_VERSION`, e.g. `r${UPSTREAM_VERSION}`. `make bump` and `make check-versions` use it |
+| `# renovate:` comments | Tell Renovate which upstream to watch for the line below ([README](../README.md#automated-update-prs-renovate)) |
 | `UPSTREAM_IMAGE` | The upstream image this one replaces (`make scan`, `make report`) |
 | `SOURCE_DATE_EPOCH` | Upstream commit time. Every timestamp in the image is set to it |
 | `BASE_BUILDER`, `BASE_RUNTIME` | `<image>:<tag>@sha256:<digest>`. Must match the Dockerfile `FROM` lines (`make check-pins`); `make pin` updates both |
@@ -54,7 +56,7 @@ Each image's versions, pins and checksums live in `images/<name>/versions.env`. 
 | `BROKER_DIGEST_<arch>` | broker-init only, optional: require one exact broker build |
 | `CERT_MANAGER_CHART`, `TEST_*` | Test-only dependencies |
 
-To move to a newer upstream release: change `UPSTREAM_VERSION`, `UPSTREAM_COMMIT`, `SOURCE_DATE_EPOCH` and the checksums, then run `make build test IMAGE=<name>`. To move to newer bases, run `make pin`, or change a `BASE_*` tag first and then run it.
+To move to a newer upstream release: change `UPSTREAM_VERSION`, run `make bump IMAGE=<name>` (commit, `SOURCE_DATE_EPOCH`, upstream image tag), update any checksums, then run `make build test IMAGE=<name>`. To move to newer bases, run `make pin`, or change a `BASE_*` tag first and then run it.
 
 ## How the tools container works
 

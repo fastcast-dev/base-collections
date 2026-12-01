@@ -60,6 +60,10 @@ jobs:
       - name: chainctl session for cgr.dev
         run: chainctl auth login --identity "$CHAINGUARD_IDENTITY" --audience cgr.dev
 
+      # Fails a version-bump PR (e.g. from Renovate) until `make bump` has updated the commit.
+      - name: Check upstream versions
+        run: make check-versions
+
       - name: Pin bases for CG_ORG
         if: ${{ inputs.pin }}
         run: make pin

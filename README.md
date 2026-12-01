@@ -42,6 +42,8 @@ Run `make help` for this list. With no `IMAGE`, a target runs for every image, i
 | Command | What it does |
 |---|---|
 | `make pin` | Looks up the current base image digests for your org and writes them into `versions.env` and the `Dockerfile`. Run it once per org, and again whenever you want newer bases |
+| `make bump` | After you change `UPSTREAM_VERSION`: sets `UPSTREAM_COMMIT`, `SOURCE_DATE_EPOCH` and the `UPSTREAM_IMAGE` tag to match the new release ([Updating versions](#updating-versions)) |
+| `make check-versions` | Fails if `UPSTREAM_COMMIT` isn't the commit of the `UPSTREAM_VERSION` tag. CI runs it |
 | `make build` | Verifies the base image signatures, then builds the image, loads it into Docker and writes `dist/<image>.oci.tar` |
 | `make test` | Image checks, then a functional test on Kubernetes. `SKIP_CLUSTER=1` runs the image checks only |
 | `make scan` | Vulnerability counts and image sizes, ours vs upstream |
@@ -88,6 +90,41 @@ docker push registry.example.com/images/ejbca-ce:9.6.3
 
 `dist/<image>.oci.tar` holds the same image together with its SBOM and provenance. Push that archive instead, using a tool such as `skopeo copy oci-archive:…`, if you want the attestations in your registry.
 
+## Updating versions
+
+Every version, pin and checksum for an image is in one file, `images/<name>/versions.env`. The Dockerfiles have no version strings of their own, except the base image digests, which `make pin` keeps in step with `versions.env`.
+
+| What | Where | How to update |
+|---|---|---|
+| The app (upstream release) | `UPSTREAM_VERSION` | Change it (or merge the Renovate PR), then `make bump IMAGE=<name>` |
+| Base images | `BASE_BUILDER`, `BASE_RUNTIME` and the Dockerfile `FROM` lines | `make pin` for new digests of the same tags. For a new tag (e.g. `go:1.28-dev`), edit the tag in `versions.env` first |
+| Downloads | `*_VERSION`, `*_URL` with `*_SHA256` / `*_SHA512` | Change the version and the checksum together. A stale checksum fails the build |
+| Other source repos | `*_REPO`, `*_COMMIT` | Use the commit the new upstream release pins |
+| Wolfi packages | `*_PKG`, `APK_LOCK`, `packages.lock` | See below |
+
+To move an image to a new upstream release:
+
+```sh
+# 1. edit UPSTREAM_VERSION in images/<name>/versions.env
+make bump IMAGE=<name>              # 2. commit SHA, timestamp and upstream image tag
+grep -rn '<old-version>' images/    # 3. anything else still on the old version
+make build test IMAGE=<name>        # 4. a stale checksum or lock fails here
+```
+
+Image-specific extras:
+- **The two Artemis broker images** move together. Also take `ARTEMIS_*`, `BROKER_IMAGE_COMMIT`, `CCT_MODULE_COMMIT` and `artifacts.lock` from the new upstream release.
+- **`ejbca-ce`:** regenerate `APK_LOCK` with the command in its `versions.env`.
+- **`postgis-cloudnative-pg`** has no upstream git release. Change the `postgres-cloudnative-pg` base tag and the `*_PKG` lines, then run `make pin`.
+- **Wolfi lock files** (`packages.lock`): the refresh steps are in the image's README.
+
+### Automated update PRs (Renovate)
+
+[`renovate.json`](renovate.json) makes [Renovate](https://docs.renovatebot.com/) open a pull request when a new upstream release, JDBC driver or GitHub Action version comes out. It reads the `# renovate:` comment above each tracked line in `versions.env`. To track another value, add the same kind of comment above it.
+
+Renovate only changes the version line. CI fails that PR at `make check-versions` until someone runs `make bump IMAGE=<name>`, updates any checksums and pushes to the PR branch. That way an upgrade never merges with a commit or checksum from the old release.
+
+Install the [Renovate GitHub app](https://github.com/apps/renovate) on the repo, or run Renovate in your own CI. Dependabot can't read `versions.env`, so use it only for GitHub Actions, if at all. Base image digests are specific to your Chainguard org and aren't tracked by either tool: run `make pin` on a schedule (monthly, say) and commit the result.
+
 ## Continuous integration
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes to `main`, on pull requests and on demand. It builds every image, runs the image checks (`make test SKIP_CLUSTER=1`) and uploads the SBOMs. It signs in to Chainguard with an assumable identity (GitHub OIDC), so no long-lived secret is stored.
@@ -111,6 +148,7 @@ Add these under Settings → Secrets and variables → Actions → **Variables**
 
 ```
 Makefile, config.example.mk   commands and settings
+renovate.json                 automated update PRs
 .github/workflows/build.yml   CI: build, image checks, SBOMs
 images/<name>/                Dockerfile, versions.env (versions, pins, checksums), test.sh, README.md
 tools/, scripts/              the tools container and the helper scripts behind the make targets
