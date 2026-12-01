@@ -1,0 +1,80 @@
+# Builds every image (make build), runs the image checks (make test SKIP_CLUSTER=1) and keeps the
+# SBOMs. Setup: see "Continuous integration" in README.md.
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables):
+#   CG_ORG                 your Chainguard org (required)
+#   CHAINGUARD_IDENTITY    UIDP of the assumable identity this workflow logs in as (required)
+#   IMAGE_SYNCER, CUSTOM_IMAGE_BUILDER   your org's signing identities (optional; skips a chainctl lookup)
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      pin:
+        description: Re-resolve base digests for CG_ORG before building (not committed back)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for the Chainguard assumable identity
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      CG_ORG: ${{ vars.CG_ORG }}
+      CHAINGUARD_IDENTITY: ${{ vars.CHAINGUARD_IDENTITY }}
+      IMAGE_SYNCER: ${{ vars.IMAGE_SYNCER }}
+      CUSTOM_IMAGE_BUILDER: ${{ vars.CUSTOM_IMAGE_BUILDER }}
+    steps:
+      - name: Check settings
+        run: |
+          [[ -n "$CG_ORG" ]] || { echo "::error::Set the repository variable CG_ORG"; exit 1; }
+          [[ -n "$CHAINGUARD_IDENTITY" ]] || { echo "::error::Set the repository variable CHAINGUARD_IDENTITY"; exit 1; }
+
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1-r1
+        with:
+          persist-credentials: false
+
+      # The six images and their builder stages need more than the runner's default free space.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # Logs chainctl in as the assumable identity and registers Docker's cgr.dev credential helper.
+      - uses: chainguard-dev/setup-chainctl@bfe7503a12660737d9d66d02d2610a399d804316 # v0.6.0
+        with:
+          identity: ${{ vars.CHAINGUARD_IDENTITY }}
+
+      # A cgr.dev session too, for the short-lived tokens scripts/tools.sh passes to the tools container.
+      - name: chainctl session for cgr.dev
+        run: chainctl auth login --identity "$CHAINGUARD_IDENTITY" --audience cgr.dev
+
+      - name: Pin bases for CG_ORG
+        if: ${{ inputs.pin }}
+        run: make pin
+
+      - name: Build all images
+        run: make build
+
+      - name: Image checks
+        run: make test SKIP_CLUSTER=1
+
+      - name: SBOMs
+        run: make sbom
+
+      - uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2-r1
+        with:
+          name: sboms
+          path: dist/*.spdx.json
+          if-no-files-found: warn

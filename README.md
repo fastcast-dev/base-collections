@@ -88,10 +88,30 @@ docker push registry.example.com/images/ejbca-ce:9.6.3
 
 `dist/<image>.oci.tar` holds the same image together with its SBOM and provenance. Push that archive instead, using a tool such as `skopeo copy oci-archive:…`, if you want the attestations in your registry.
 
+## Continuous integration
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes to `main`, on pull requests and on demand. It builds every image, runs the image checks (`make test SKIP_CLUSTER=1`) and uploads the SBOMs. It signs in to Chainguard with an assumable identity (GitHub OIDC), so no long-lived secret is stored.
+
+One-time setup:
+
+```sh
+chainctl iam identities create github <repo-name>-ci \
+  --github-repo=<owner>/<repo> --github-ref=refs/heads/main \
+  --parent=<your-chainguard-org> --role=registry.pull
+```
+
+Add these under Settings → Secrets and variables → Actions → **Variables**:
+- `CHAINGUARD_IDENTITY`: the ID the command prints.
+- `CG_ORG`: your Chainguard org.
+- `IMAGE_SYNCER` and `CUSTOM_IMAGE_BUILDER` (recommended): your org's signing identities. With these set, signature checks don't need the identity to have IAM read access. See [docs/NETWORK.md, section 6](docs/NETWORK.md#6-signature-verification).
+
+`--github-ref` limits the identity to `main`. Pull-request runs need their own identity, or drop `--github-ref`. Run the workflow manually with **pin** ticked to build against the latest base digests without committing them.
+
 ## Repository layout
 
 ```
 Makefile, config.example.mk   commands and settings
+.github/workflows/build.yml   CI: build, image checks, SBOMs
 images/<name>/                Dockerfile, versions.env (versions, pins, checksums), test.sh, README.md
 tools/, scripts/              the tools container and the helper scripts behind the make targets
 docs/NETWORK.md               building inside a corporate network
